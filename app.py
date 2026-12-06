@@ -128,8 +128,48 @@ def init_db():
             status TEXT
         )
     """)
+    c.execute("""
+        CREATE INDEX IF NOT EXISTS idx_daily_tasks_task_date
+        ON daily_tasks (task_date)
+    """)
     conn.commit()
     conn.close()
+
+
+@st.cache_data(ttl=60)
+def load_progress_history():
+    conn = sqlite3.connect(DB_FILE)
+    try:
+        return pd.read_sql_query(
+            """
+            SELECT task_date, COUNT(*) AS total_tasks, SUM(completed) AS completed_tasks
+            FROM daily_tasks
+            GROUP BY task_date
+            ORDER BY task_date DESC
+            """,
+            conn
+        )
+    finally:
+        conn.close()
+
+
+@st.cache_data(ttl=60)
+def load_missions_for_date(task_date):
+    conn = sqlite3.connect(DB_FILE)
+    try:
+        return pd.read_sql_query(
+            """
+            SELECT category AS Category, task_desc AS Mission, completed
+            FROM daily_tasks
+            WHERE task_date = ?
+            ORDER BY id
+            """,
+            conn,
+            params=(task_date,)
+        )
+    finally:
+        conn.close()
+
 
 def seed_daily_tasks():
     today_str = str(date.today())
@@ -262,6 +302,51 @@ tab_tasks, tab_jobs, tab_intel, tab_matcher = st.tabs([
 # TAB 1: DAILY MISSIONS + VISUAL GAUGE
 # ==========================================
 with tab_tasks:
+    if "show_progress_history" not in st.session_state:
+        st.session_state.show_progress_history = False
+
+    history_label = (
+        "📜 Hide Progress History"
+        if st.session_state.show_progress_history
+        else "📜 Progress History"
+    )
+    if st.button(history_label, key="toggle_progress_history"):
+        st.session_state.show_progress_history = not st.session_state.show_progress_history
+
+    if st.session_state.show_progress_history:
+        st.subheader("📅 Daily Progress History")
+        history_df = load_progress_history()
+
+        if history_df.empty:
+            st.info("No daily progress history is available yet.")
+        else:
+            history_df["progress"] = (
+                history_df["completed_tasks"] / history_df["total_tasks"] * 100
+            ).round().astype(int).astype(str) + "%"
+            history_df = history_df.rename(columns={
+                "task_date": "Date",
+                "completed_tasks": "Completed",
+                "total_tasks": "Total Tasks",
+                "progress": "Progress"
+            })
+            st.dataframe(history_df, hide_index=True, use_container_width=True)
+
+            selected_date = st.selectbox(
+                "View missions for",
+                history_df["Date"].tolist(),
+                key="progress_history_date"
+            )
+            day_tasks_df = load_missions_for_date(selected_date)
+            day_tasks_df["Status"] = day_tasks_df["completed"].map({
+                1: "✅ Complete",
+                0: "⬜ Pending"
+            })
+            st.dataframe(
+                day_tasks_df[["Category", "Mission", "Status"]],
+                hide_index=True,
+                use_container_width=True
+            )
+
     col_list, col_chart = st.columns([3, 2])
 
     with col_list:
@@ -277,6 +362,8 @@ with tab_tasks:
             if int(checked) != row["completed"]:
                 c.execute("UPDATE daily_tasks SET completed = ? WHERE id = ?", (int(checked), row["id"]))
                 conn.commit()
+                load_progress_history.clear()
+                load_missions_for_date.clear()
                 st.rerun()
 
         with st.expander("➕ Assign Custom Mission"):
@@ -288,6 +375,8 @@ with tab_tasks:
                     (today_str, new_cat, new_desc.strip())
                 )
                 conn.commit()
+                load_progress_history.clear()
+                load_missions_for_date.clear()
                 st.rerun()
         conn.close()
 
