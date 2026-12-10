@@ -706,4 +706,80 @@ with tab_jobs:
 with tab_intel:
     col_cyber, col_world = st.columns(2)
 
-    with col_
+    with col_cyber:
+        st.subheader("🚨 Cybersecurity & Threat Advisories")
+        thn_news = fetch_rss("https://feeds.feedburner.com/TheHackersNews", limit=6)
+        for item in thn_news:
+            st.markdown(f"""
+            <div class="feed-card">
+                <span class="badge">THREAT INTEL</span>
+                <a href="{item['link']}" target="_blank">{item['title']} ↗</a>
+                <div class="feed-meta">{item['published']}</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+    with col_world:
+        st.subheader("🌍 Global & Tech Headlines")
+        world_news = fetch_rss("https://feeds.bbci.co.uk/news/world/rss.xml", limit=6)
+        for item in world_news:
+            st.markdown(f"""
+            <div class="feed-card" style="border-left-color: #38BDF8;">
+                <span class="badge" style="color:#38BDF8; border-color:rgba(56,189,248,0.4); background:rgba(56,189,248,0.12);">WORLD NEWS</span>
+                <a href="{item['link']}" target="_blank">{item['title']} ↗</a>
+                <div class="feed-meta">{item['published']}</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+# ==========================================
+# TAB 4: SKILL RADAR & RESUME MATCHER
+# ==========================================
+with tab_matcher:
+    c_radar, c_match = st.columns([2, 3])
+
+    with c_radar:
+        st.subheader("🕸️ Your SecOps Skill Profile")
+        categories = ["Network Sec (Nmap/Wireshark)", "Python & Scapy", "AppSec (OWASP)", "Threat Modeling (STRIDE)", "SIEM & Log Analysis"]
+        scores = [85, 80, 70, 75, 72]
+
+        fig_radar = go.Figure(go.Scatterpolar(
+            r=scores + [scores[0]],
+            theta=categories + [categories[0]],
+            fill='toself',
+            fillcolor='rgba(0, 245, 212, 0.2)',
+            line=dict(color='#00F5D4', width=2)
+        ))
+        fig_radar.update_layout(
+            polar=dict(
+                bgcolor="rgba(17, 24, 39, 0.6)",
+                radialaxis=dict(visible=True, range=[0, 100], gridcolor="#334155", tickfont={'size': 10}),
+                angularaxis=dict(gridcolor="#334155", tickfont={'size': 11, 'color': '#E2E8F0'})
+            ),
+            showlegend=False,
+            height=330,
+            margin=dict(l=40, r=40, t=20, b=20),
+            paper_bgcolor="rgba(0,0,0,0)"
+        )
+        st.plotly_chart(fig_radar, width="stretch")
+
+    with c_match:
+        st.subheader("🎯 Job Description Keyword Scanner")
+        my_skills = {
+            "python", "scapy", "nmap", "wireshark", "siem", "linux", "kali",
+            "tcp", "dhcp", "owasp", "stride", "threat modeling", "log analysis",
+            "incident response", "vulnerability", "network security", "git", "sql"
+        }
+        jd_text = st.text_area("Paste any LinkedIn Job Description here:", height=190)
+        if st.button("⚡ Scan Match Score", type="primary") and jd_text.strip():
+            jd_lower = jd_text.lower()
+            matched = sorted([s for s in my_skills if s in jd_lower])
+            target_keywords = [
+                "soc", "vapt", "burp suite", "metasploit", "splunk", "wazuh",
+                "iso 27001", "grc", "active directory", "aws", "docker", "firewall", "ids", "ips"
+            ]
+            missing = sorted([k for k in target_keywords if k in jd_lower and k not in my_skills])
+
+            st.success(f"**Matched Core Skills ({len(matched)}):** {', '.join(matched) if matched else 'None detected'}")
+            if missing:
+                st.warning(f"**Keywords in JD to Highlight or Study ({len(missing)}):** {', '.join(missing)}")
+            else:
+                st.info("Strong keyword alignment across standard security terms!")
