@@ -4,3 +4,9 @@ venv/
 __pycache__/
 *.db
 .DS_Store
+Lib/site-packages/bson/
+Lib/site-packages/dns/
+Lib/site-packages/dnspython-*.dist-info/
+Lib/site-packages/gridfs/
+Lib/site-packages/pymongo/
+Lib/site-packages/pymongo-*.dist-info/

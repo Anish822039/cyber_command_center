@@ -1,11 +1,15 @@
 import streamlit as st
 import sqlite3
+import os
 import feedparser
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
+from pymongo import MongoClient
+from streamlit.errors import StreamlitSecretNotFoundError
 from datetime import datetime, date
 import urllib.parse
+from pathlib import Path
 
 # --- PAGE CONFIG ---
 st.set_page_config(
@@ -104,7 +108,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # --- DATABASE SETUP ---
-DB_FILE = "command_center.db"
+DB_FILE = str(Path(__file__).resolve().parent / "command_center.db")
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
@@ -329,7 +333,7 @@ with tab_tasks:
                 "total_tasks": "Total Tasks",
                 "progress": "Progress"
             })
-            st.dataframe(history_df, hide_index=True, use_container_width=True)
+            st.dataframe(history_df, hide_index=True, width="stretch")
 
             selected_date = st.selectbox(
                 "View missions for",
@@ -344,7 +348,7 @@ with tab_tasks:
             st.dataframe(
                 day_tasks_df[["Category", "Mission", "Status"]],
                 hide_index=True,
-                use_container_width=True
+                width="stretch"
             )
 
     col_list, col_chart = st.columns([3, 2])
@@ -405,7 +409,7 @@ with tab_tasks:
             paper_bgcolor="rgba(0,0,0,0)",
             font={'color': "#E2E8F0"}
         )
-        st.plotly_chart(fig_gauge, use_container_width=True)
+        st.plotly_chart(fig_gauge, width="stretch")
 
 ## ==========================================
 # TAB 2: LINKEDIN LAUNCHERS + PIPELINE CHART
@@ -424,7 +428,7 @@ with tab_jobs:
     for idx, (label, keywords, location) in enumerate(role_queries):
         linkedin_url = f"https://www.linkedin.com/jobs/search/?keywords={urllib.parse.quote(keywords)}&location={urllib.parse.quote(location)}&f_TPR=r86400"
         with cols[idx]:
-            st.link_button(f"🔗 {label}", linkedin_url, use_container_width=True)
+            st.link_button(f"🔗 {label}", linkedin_url, width="stretch")
 
     st.divider()
     c_feed, c_pipe = st.columns([3, 2])
@@ -462,7 +466,7 @@ with tab_jobs:
                 paper_bgcolor="rgba(0,0,0,0)",
                 font={'color': "#E2E8F0"}
             )
-            st.plotly_chart(fig_pie, use_container_width=True)
+            st.plotly_chart(fig_pie, width="stretch")
         else:
             st.info("Log your first application below to generate your pipeline chart.")
 
@@ -502,7 +506,7 @@ with tab_jobs:
                 "url": st.column_config.LinkColumn("LinkedIn Link"),
                 "Delete": st.column_config.CheckboxColumn("🗑️ Delete?", default=False)
             },
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             key="job_tracker_editor"
         )
@@ -510,7 +514,7 @@ with tab_jobs:
         col_save, col_del = st.columns([1, 1])
 
         with col_del:
-            if st.button("🗑️ Delete Selected Rows", type="secondary", use_container_width=True):
+            if st.button("🗑️ Delete Selected Rows", type="secondary", width="stretch"):
                 ids_to_delete = edited_df[edited_df["Delete"] == True]["id"].tolist()
                 if ids_to_delete:
                     conn = sqlite3.connect(DB_FILE)
@@ -523,13 +527,13 @@ with tab_jobs:
                     st.warning("Tick the 'Delete?' checkbox on the row(s) you want to remove first.")
 
         with col_save:
-            if st.button("✅ Save Status / Table Changes", type="primary", use_container_width=True):
+            if st.button("✅ Save Status / Table Changes", type="primary", width="stretch"):
                 conn = sqlite3.connect(DB_FILE)
                 for _, row in edited_df.iterrows():
                     if not row["Delete"]:
                         conn.execute(
-                            "UPDATE job_tracker SET role = ?, company = ?, status = ? WHERE id = ?",
-                            (row["role"], row["company"], row["status"], row["id"])
+                            "UPDATE job_tracker SET role = ?, company = ?, url = ?, status = ? WHERE id = ?",
+                            (row["role"], row["company"], row["url"], row["status"], row["id"])
                         )
                 conn.commit()
                 conn.close()
@@ -556,7 +560,7 @@ with tab_intel:
 
     with col_world:
         st.subheader("🌍 Global & Tech Headlines")
-        world_news = fetch_rss("http://feeds.bbci.co.uk/news/world/rss.xml", limit=6)
+        world_news = fetch_rss("https://feeds.bbci.co.uk/news/world/rss.xml", limit=6)
         for item in world_news:
             st.markdown(f"""
             <div class="feed-card" style="border-left-color: #38BDF8;">
@@ -595,7 +599,7 @@ with tab_matcher:
             margin=dict(l=40, r=40, t=20, b=20),
             paper_bgcolor="rgba(0,0,0,0)"
         )
-        st.plotly_chart(fig_radar, use_container_width=True)
+        st.plotly_chart(fig_radar, width="stretch")
 
     with c_match:
         st.subheader("🎯 Job Description Keyword Scanner")
@@ -619,3 +623,25 @@ with tab_matcher:
                 st.warning(f"**Keywords in JD to Highlight or Study ({len(missing)}):** {', '.join(missing)}")
             else:
                 st.info("Strong keyword alignment across standard security terms!")
+
+
+@st.cache_resource
+def init_mongo_db():
+    try:
+        mongo_uri = st.secrets["MONGO_URI"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        mongo_uri = os.getenv("MONGO_URI")
+
+    if not mongo_uri:
+        return None
+
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
+    return client["cyber_command_center"]
+
+
+db = init_mongo_db()
+if db is None:
+    st.info("MongoDB is not configured. SQLite remains active; set MONGO_URI to enable MongoDB.")
+else:
+    apps_collection = db["applications"]
+    missions_collection = db["missions"]

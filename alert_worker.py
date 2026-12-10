@@ -9,6 +9,9 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "YOUR_TELEGRAM_CHAT_ID")
 KEYWORDS = ["soc", "cyber", "security", "vapt", "penetration", "analyst", "intern", "python"]
 
 def send_telegram(message):
+    if BOT_TOKEN.startswith("YOUR_") or CHAT_ID.startswith("YOUR_"):
+        raise RuntimeError("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be configured")
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
@@ -16,7 +19,8 @@ def send_telegram(message):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
-    requests.post(url, json=payload, timeout=15)
+    response = requests.post(url, json=payload, timeout=15)
+    response.raise_for_status()
 
 def check_and_notify():
     linkedin_soc = "https://www.linkedin.com/jobs/search/?keywords=" + urllib.parse.quote("SOC Analyst OR Cybersecurity Intern") + "&location=India&f_TPR=r86400"

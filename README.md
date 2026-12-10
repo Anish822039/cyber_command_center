@@ -32,3 +32,15 @@ cyber_command_center/
 1. Message `@BotFather` on Telegram -> `/newbot` -> copy your **Bot Token**.
 2. Message `@userinfobot` on Telegram -> copy your **Chat ID**.
 3. Push this folder to GitHub and add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` under **Settings -> Secrets and variables -> Actions**.
+
+## Optional MongoDB Connection
+The dashboard continues to use SQLite by default. To initialize the MongoDB
+collections as well, configure `MONGO_URI` as a Streamlit secret in
+`.streamlit/secrets.toml`:
+
+```toml
+MONGO_URI = "your-mongodb-connection-string"
+```
+
+For hosted deployments, add `MONGO_URI` to the app's Streamlit secrets. Do not
+commit the secrets file or connection string.
