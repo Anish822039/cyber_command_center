@@ -6,6 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 from pymongo import MongoClient
+from bson.objectid import ObjectId
 from streamlit.errors import StreamlitSecretNotFoundError
 from datetime import datetime, date
 import urllib.parse
@@ -107,10 +108,38 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- DATABASE SETUP ---
+# --- DATABASE SETUP (MongoDB Primary + SQLite Fallback) ---
 DB_FILE = str(Path(__file__).resolve().parent / "command_center.db")
 
-def init_db():
+
+@st.cache_resource
+def init_mongo_db():
+    try:
+        mongo_uri = st.secrets["MONGO_URI"]
+    except (KeyError, StreamlitSecretNotFoundError):
+        mongo_uri = os.getenv("MONGO_URI")
+
+    if not mongo_uri:
+        return None
+
+    try:
+        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
+        client.admin.command("ping")
+        return client["cyber_command_center"]
+    except Exception as e:
+        st.warning(f"MongoDB connection failed ({e}). Falling back to local SQLite.")
+        return None
+
+
+mongo_db = init_mongo_db()
+USE_MONGO = mongo_db is not None
+if USE_MONGO:
+    apps_collection = mongo_db["applications"]
+    missions_collection = mongo_db["missions"]
+    missions_collection.create_index("task_date")
+
+
+def init_sqlite_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("""
@@ -140,96 +169,251 @@ def init_db():
     conn.close()
 
 
-@st.cache_data(ttl=60)
-def load_progress_history():
-    conn = sqlite3.connect(DB_FILE)
-    try:
-        return pd.read_sql_query(
-            """
-            SELECT task_date, COUNT(*) AS total_tasks, SUM(completed) AS completed_tasks
-            FROM daily_tasks
-            GROUP BY task_date
-            ORDER BY task_date DESC
-            """,
-            conn
-        )
-    finally:
-        conn.close()
-
-
-@st.cache_data(ttl=60)
-def load_missions_for_date(task_date):
-    conn = sqlite3.connect(DB_FILE)
-    try:
-        return pd.read_sql_query(
-            """
-            SELECT category AS Category, task_desc AS Mission, completed
-            FROM daily_tasks
-            WHERE task_date = ?
-            ORDER BY id
-            """,
-            conn,
-            params=(task_date,)
-        )
-    finally:
-        conn.close()
+if not USE_MONGO:
+    init_sqlite_db()
 
 
 def seed_daily_tasks():
     today_str = str(date.today())
     day_name = datetime.now().strftime("%A")
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM daily_tasks WHERE task_date = ?", (today_str,))
-    if c.fetchone()[0] == 0:
-        weekly_plan = {
-            "Monday": [
-                ("Recon & Labs", "Analyze 1 PCAP file in Wireshark & document suspicious TCP/DHCP flags"),
-                ("Job Hunt", "Apply to 2 SOC Analyst / Cybersecurity Intern openings via LinkedIn"),
-                ("Code Review", "Review 50 lines of your Port Scanner or Scapy Network Monitor code")
-            ],
-            "Tuesday": [
-                ("AppSec", "Practice 1 OWASP Top 10 lab (SQLi or XSS) on PortSwigger Academy"),
-                ("Job Hunt", "Send 2 direct LinkedIn connection notes to Security Engineers / Recruiters"),
-                ("Threat Intel", "Read top 3 CVEs from CISA / The Hacker News and note mitigation steps")
-            ],
-            "Wednesday": [
-                ("Defensive Sec", "Map a sample web app using STRIDE threat modeling & Data Flow Diagrams"),
-                ("Job Hunt", "Apply to 2 VAPT / Junior Penetration Tester openings"),
-                ("Build in Public", "Draft a short LinkedIn post sharing a technical takeaway from your lab")
-            ],
-            "Thursday": [
-                ("Network Sec", "Run Nmap NSE scripts against a local VM & log open service banners"),
-                ("Job Hunt", "Apply to 2 Python Security / Automation Developer openings"),
-                ("Interview Prep", "Practice explaining CorrelateX insider-threat logic aloud for 3 minutes")
-            ],
-            "Friday": [
-                ("SIEM & Logs", "Inspect Linux auth.log / Sysmon logs for brute-force & persistence IoCs"),
-                ("Job Hunt", "Follow up on pending applications from earlier this week"),
-                ("Code Upgrade", "Push a README or feature update to your GitHub portfolio")
-            ],
-            "Saturday": [
-                ("CTF / Bug Bounty", "Inspect a HackerOne public disclosure report & replicate the recon steps"),
-                ("Job Hunt", "Check fresh weekend internship listings across LinkedIn & Wellfound"),
-                ("Weekly Review", "Audit completed tasks and prepare next week's focus areas")
-            ],
-            "Sunday": [
-                ("System Hygiene", "Update Kali Linux VM tools and back up study notes"),
-                ("Strategy", "Shortlist 5 target companies in Chennai, Bangalore, Coimbatore, or Remote"),
-                ("Rest & Recharge", "Watch a movie or take a full screen break")
-            ]
-        }
-        tasks_today = weekly_plan.get(day_name, weekly_plan["Monday"])
-        for cat, desc in tasks_today:
-            c.execute(
-                "INSERT INTO daily_tasks (task_date, category, task_desc, completed) VALUES (?, ?, ?, 0)",
-                (today_str, cat, desc)
-            )
-        conn.commit()
-    conn.close()
+    weekly_plan = {
+        "Monday": [
+            ("Recon & Labs", "Analyze 1 PCAP file in Wireshark & document suspicious TCP/DHCP flags"),
+            ("Job Hunt", "Apply to 2 SOC Analyst / Cybersecurity Intern openings via LinkedIn"),
+            ("Code Review", "Review 50 lines of your Port Scanner or Scapy Network Monitor code")
+        ],
+        "Tuesday": [
+            ("AppSec", "Practice 1 OWASP Top 10 lab (SQLi or XSS) on PortSwigger Academy"),
+            ("Job Hunt", "Send 2 direct LinkedIn connection notes to Security Engineers / Recruiters"),
+            ("Threat Intel", "Read top 3 CVEs from CISA / The Hacker News and note mitigation steps")
+        ],
+        "Wednesday": [
+            ("Defensive Sec", "Map a sample web app using STRIDE threat modeling & Data Flow Diagrams"),
+            ("Job Hunt", "Apply to 2 VAPT / Junior Penetration Tester openings"),
+            ("Build in Public", "Draft a short LinkedIn post sharing a technical takeaway from your lab")
+        ],
+        "Thursday": [
+            ("Network Sec", "Run Nmap NSE scripts against a local VM & log open service banners"),
+            ("Job Hunt", "Apply to 2 Python Security / Automation Developer openings"),
+            ("Interview Prep", "Practice explaining CorrelateX insider-threat logic aloud for 3 minutes")
+        ],
+        "Friday": [
+            ("SIEM & Logs", "Inspect Linux auth.log / Sysmon logs for brute-force & persistence IoCs"),
+            ("Job Hunt", "Follow up on pending applications from earlier this week"),
+            ("Code Upgrade", "Push a README or feature update to your GitHub portfolio")
+        ],
+        "Saturday": [
+            ("CTF / Bug Bounty", "Inspect a HackerOne public disclosure report & replicate the recon steps"),
+            ("Job Hunt", "Check fresh weekend internship listings across LinkedIn & Wellfound"),
+            ("Weekly Review", "Audit completed tasks and prepare next week's focus areas")
+        ],
+        "Sunday": [
+            ("System Hygiene", "Update Kali Linux VM tools and back up study notes"),
+            ("Strategy", "Shortlist 5 target companies in Chennai, Bangalore, Coimbatore, or Remote"),
+            ("Rest & Recharge", "Watch a movie or take a full screen break")
+        ]
+    }
+    tasks_today = weekly_plan.get(day_name, weekly_plan["Monday"])
 
-init_db()
+    if USE_MONGO:
+        if missions_collection.count_documents({"task_date": today_str}) == 0:
+            docs = [
+                {
+                    "task_date": today_str,
+                    "category": cat,
+                    "task_desc": desc,
+                    "completed": 0,
+                    "created_at": datetime.utcnow()
+                }
+                for cat, desc in tasks_today
+            ]
+            missions_collection.insert_many(docs)
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM daily_tasks WHERE task_date = ?", (today_str,))
+        if c.fetchone()[0] == 0:
+            for cat, desc in tasks_today:
+                c.execute(
+                    "INSERT INTO daily_tasks (task_date, category, task_desc, completed) VALUES (?, ?, ?, 0)",
+                    (today_str, cat, desc)
+                )
+            conn.commit()
+        conn.close()
+
+
+def get_tasks_for_today(today_str):
+    if USE_MONGO:
+        docs = list(missions_collection.find({"task_date": today_str}).sort("_id", 1))
+        if not docs:
+            return pd.DataFrame(columns=["id", "task_date", "category", "task_desc", "completed"])
+        for d in docs:
+            d["id"] = str(d["_id"])
+        return pd.DataFrame(docs)[["id", "task_date", "category", "task_desc", "completed"]]
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        try:
+            return pd.read_sql_query("SELECT * FROM daily_tasks WHERE task_date = ?", conn, params=(today_str,))
+        finally:
+            conn.close()
+
+
+def update_task_status(task_id, completed_int):
+    if USE_MONGO:
+        missions_collection.update_one({"_id": ObjectId(task_id)}, {"$set": {"completed": completed_int}})
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        conn.execute("UPDATE daily_tasks SET completed = ? WHERE id = ?", (completed_int, task_id))
+        conn.commit()
+        conn.close()
+
+
+def insert_custom_mission(today_str, category, desc):
+    if USE_MONGO:
+        missions_collection.insert_one({
+            "task_date": today_str,
+            "category": category,
+            "task_desc": desc,
+            "completed": 0,
+            "created_at": datetime.utcnow()
+        })
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        conn.execute(
+            "INSERT INTO daily_tasks (task_date, category, task_desc, completed) VALUES (?, ?, ?, 0)",
+            (today_str, category, desc)
+        )
+        conn.commit()
+        conn.close()
+
+
+@st.cache_data(ttl=60)
+def load_progress_history():
+    if USE_MONGO:
+        pipeline = [
+            {
+                "$group": {
+                    "_id": "$task_date",
+                    "total_tasks": {"$sum": 1},
+                    "completed_tasks": {"$sum": "$completed"}
+                }
+            },
+            {"$sort": {"_id": -1}}
+        ]
+        results = list(missions_collection.aggregate(pipeline))
+        if not results:
+            return pd.DataFrame(columns=["task_date", "total_tasks", "completed_tasks"])
+        df = pd.DataFrame(results).rename(columns={"_id": "task_date"})
+        return df[["task_date", "total_tasks", "completed_tasks"]]
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        try:
+            return pd.read_sql_query(
+                """
+                SELECT task_date, COUNT(*) AS total_tasks, SUM(completed) AS completed_tasks
+                FROM daily_tasks
+                GROUP BY task_date
+                ORDER BY task_date DESC
+                """,
+                conn
+            )
+        finally:
+            conn.close()
+
+
+@st.cache_data(ttl=60)
+def load_missions_for_date(task_date):
+    if USE_MONGO:
+        docs = list(missions_collection.find({"task_date": task_date}).sort("_id", 1))
+        if not docs:
+            return pd.DataFrame(columns=["Category", "Mission", "completed"])
+        df = pd.DataFrame(docs)
+        return df[["category", "task_desc", "completed"]].rename(
+            columns={"category": "Category", "task_desc": "Mission"}
+        )
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        try:
+            return pd.read_sql_query(
+                """
+                SELECT category AS Category, task_desc AS Mission, completed
+                FROM daily_tasks
+                WHERE task_date = ?
+                ORDER BY id
+                """,
+                conn,
+                params=(task_date,)
+            )
+        finally:
+            conn.close()
+
+
+def get_all_jobs():
+    if USE_MONGO:
+        docs = list(apps_collection.find().sort("_id", -1))
+        if not docs:
+            return pd.DataFrame(columns=["id", "date_added", "role", "company", "url", "status"])
+        for d in docs:
+            d["id"] = str(d["_id"])
+        return pd.DataFrame(docs)[["id", "date_added", "role", "company", "url", "status"]]
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        try:
+            return pd.read_sql_query("SELECT * FROM job_tracker ORDER BY id DESC", conn)
+        finally:
+            conn.close()
+
+
+def insert_job(today_str, role, company, url, status):
+    if USE_MONGO:
+        apps_collection.insert_one({
+            "date_added": today_str,
+            "role": role,
+            "company": company,
+            "url": url,
+            "status": status,
+            "created_at": datetime.utcnow()
+        })
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        conn.execute(
+            "INSERT INTO job_tracker (date_added, role, company, url, status) VALUES (?, ?, ?, ?, ?)",
+            (today_str, role, company, url, status)
+        )
+        conn.commit()
+        conn.close()
+
+
+def delete_jobs(ids_to_delete):
+    if USE_MONGO:
+        object_ids = [ObjectId(i) for i in ids_to_delete]
+        apps_collection.delete_many({"_id": {"$in": object_ids}})
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        placeholders = ",".join("?" for _ in ids_to_delete)
+        conn.execute(f"DELETE FROM job_tracker WHERE id IN ({placeholders})", ids_to_delete)
+        conn.commit()
+        conn.close()
+
+
+def update_job(job_id, role, company, url, status):
+    if USE_MONGO:
+        apps_collection.update_one(
+            {"_id": ObjectId(job_id)},
+            {"$set": {"role": role, "company": company, "url": url, "status": status}}
+        )
+    else:
+        conn = sqlite3.connect(DB_FILE)
+        conn.execute(
+            "UPDATE job_tracker SET role = ?, company = ?, url = ?, status = ? WHERE id = ?",
+            (role, company, url, status, job_id)
+        )
+        conn.commit()
+        conn.close()
+
+
 seed_daily_tasks()
+
 
 @st.cache_data(ttl=1800)
 def fetch_rss(url, limit=6):
@@ -246,22 +430,22 @@ def fetch_rss(url, limit=6):
     except Exception:
         return []
 
+
 # --- LOAD DATA ---
-conn = sqlite3.connect(DB_FILE)
 today_str = str(date.today())
-tasks_df = pd.read_sql_query("SELECT * FROM daily_tasks WHERE task_date = ?", conn, params=(today_str,))
-jobs_df = pd.read_sql_query("SELECT * FROM job_tracker ORDER BY id DESC", conn)
-conn.close()
+tasks_df = get_tasks_for_today(today_str)
+jobs_df = get_all_jobs()
 
 completed_count = int(tasks_df["completed"].sum()) if not tasks_df.empty else 0
 total_tasks = len(tasks_df)
 completion_pct = int((completed_count / total_tasks) * 100) if total_tasks > 0 else 0
+storage_badge = "MongoDB Atlas Synced" if USE_MONGO else "Local SQLite Mode"
 
 # --- HERO HEADER ---
 st.markdown(f"""
 <div class="hero-banner">
     <div class="hero-title">🛡️ SECOPS & CAREER COMMAND CENTER</div>
-    <div class="hero-sub">🟢 SYSTEM ONLINE  |  {datetime.now().strftime('%A, %d %B %Y')}  |  Mobile & Desktop Synced</div>
+    <div class="hero-sub">🟢 SYSTEM ONLINE  |  {datetime.now().strftime('%A, %d %B %Y')}  |  {storage_badge}</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -355,17 +539,14 @@ with tab_tasks:
 
     with col_list:
         st.subheader("🎯 Today's Assigned Missions")
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
         for _, row in tasks_df.iterrows():
             checked = st.checkbox(
                 f"[{row['category']}] {row['task_desc']}",
                 value=bool(row["completed"]),
                 key=f"task_{row['id']}"
             )
-            if int(checked) != row["completed"]:
-                c.execute("UPDATE daily_tasks SET completed = ? WHERE id = ?", (int(checked), row["id"]))
-                conn.commit()
+            if int(checked) != int(row["completed"]):
+                update_task_status(row["id"], int(checked))
                 load_progress_history.clear()
                 load_missions_for_date.clear()
                 st.rerun()
@@ -374,15 +555,10 @@ with tab_tasks:
             new_cat = st.selectbox("Category", ["Job Hunt", "Recon & Labs", "Interview Prep", "DevOps / ML"])
             new_desc = st.text_input("Task Description")
             if st.button("Add Mission", type="primary") and new_desc.strip():
-                c.execute(
-                    "INSERT INTO daily_tasks (task_date, category, task_desc, completed) VALUES (?, ?, ?, 0)",
-                    (today_str, new_cat, new_desc.strip())
-                )
-                conn.commit()
+                insert_custom_mission(today_str, new_cat, new_desc.strip())
                 load_progress_history.clear()
                 load_missions_for_date.clear()
                 st.rerun()
-        conn.close()
 
     with col_chart:
         st.subheader("📊 Execution Gauge")
@@ -411,7 +587,7 @@ with tab_tasks:
         )
         st.plotly_chart(fig_gauge, width="stretch")
 
-## ==========================================
+# ==========================================
 # TAB 2: LINKEDIN LAUNCHERS + PIPELINE CHART
 # ==========================================
 with tab_jobs:
@@ -478,13 +654,7 @@ with tab_jobs:
         url_in = f3.text_input("LinkedIn URL")
         status_in = f4.selectbox("Status", ["Saved", "Applied", "Follow-Up", "Interview", "Offer"])
         if st.form_submit_button("💾 Save Application", type="primary") and role_in and comp_in:
-            conn = sqlite3.connect(DB_FILE)
-            conn.execute(
-                "INSERT INTO job_tracker (date_added, role, company, url, status) VALUES (?, ?, ?, ?, ?)",
-                (today_str, role_in, comp_in, url_in, status_in)
-            )
-            conn.commit()
-            conn.close()
+            insert_job(today_str, role_in, comp_in, url_in, status_in)
             st.rerun()
 
     if not jobs_df.empty:
@@ -517,131 +687,23 @@ with tab_jobs:
             if st.button("🗑️ Delete Selected Rows", type="secondary", width="stretch"):
                 ids_to_delete = edited_df[edited_df["Delete"] == True]["id"].tolist()
                 if ids_to_delete:
-                    conn = sqlite3.connect(DB_FILE)
-                    placeholders = ",".join("?" for _ in ids_to_delete)
-                    conn.execute(f"DELETE FROM job_tracker WHERE id IN ({placeholders})", ids_to_delete)
-                    conn.commit()
-                    conn.close()
+                    delete_jobs(ids_to_delete)
                     st.rerun()
                 else:
                     st.warning("Tick the 'Delete?' checkbox on the row(s) you want to remove first.")
 
         with col_save:
             if st.button("✅ Save Status / Table Changes", type="primary", width="stretch"):
-                conn = sqlite3.connect(DB_FILE)
                 for _, row in edited_df.iterrows():
                     if not row["Delete"]:
-                        conn.execute(
-                            "UPDATE job_tracker SET role = ?, company = ?, url = ?, status = ? WHERE id = ?",
-                            (row["role"], row["company"], row["url"], row["status"], row["id"])
-                        )
-                conn.commit()
-                conn.close()
+                        update_job(row["id"], row["role"], row["company"], row["url"], row["status"])
                 st.success("Tracker updated!")
                 st.rerun()
-                
+
 # ==========================================
 # TAB 3: CYBER & WORLD INTELLIGENCE CARDS
 # ==========================================
 with tab_intel:
     col_cyber, col_world = st.columns(2)
 
-    with col_cyber:
-        st.subheader("🚨 Cybersecurity & Threat Advisories")
-        thn_news = fetch_rss("https://feeds.feedburner.com/TheHackersNews", limit=6)
-        for item in thn_news:
-            st.markdown(f"""
-            <div class="feed-card">
-                <span class="badge">THREAT INTEL</span>
-                <a href="{item['link']}" target="_blank">{item['title']} ↗</a>
-                <div class="feed-meta">{item['published']}</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-    with col_world:
-        st.subheader("🌍 Global & Tech Headlines")
-        world_news = fetch_rss("https://feeds.bbci.co.uk/news/world/rss.xml", limit=6)
-        for item in world_news:
-            st.markdown(f"""
-            <div class="feed-card" style="border-left-color: #38BDF8;">
-                <span class="badge" style="color:#38BDF8; border-color:rgba(56,189,248,0.4); background:rgba(56,189,248,0.12);">WORLD NEWS</span>
-                <a href="{item['link']}" target="_blank">{item['title']} ↗</a>
-                <div class="feed-meta">{item['published']}</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-# ==========================================
-# TAB 4: SKILL RADAR & RESUME MATCHER
-# ==========================================
-with tab_matcher:
-    c_radar, c_match = st.columns([2, 3])
-
-    with c_radar:
-        st.subheader("🕸️ Your SecOps Skill Profile")
-        categories = ["Network Sec (Nmap/Wireshark)", "Python & Scapy", "AppSec (OWASP)", "Threat Modeling (STRIDE)", "SIEM & Log Analysis"]
-        scores = [85, 80, 70, 75, 72]
-
-        fig_radar = go.Figure(go.Scatterpolar(
-            r=scores + [scores[0]],
-            theta=categories + [categories[0]],
-            fill='toself',
-            fillcolor='rgba(0, 245, 212, 0.2)',
-            line=dict(color='#00F5D4', width=2)
-        ))
-        fig_radar.update_layout(
-            polar=dict(
-                bgcolor="rgba(17, 24, 39, 0.6)",
-                radialaxis=dict(visible=True, range=[0, 100], gridcolor="#334155", tickfont={'size': 10}),
-                angularaxis=dict(gridcolor="#334155", tickfont={'size': 11, 'color': '#E2E8F0'})
-            ),
-            showlegend=False,
-            height=330,
-            margin=dict(l=40, r=40, t=20, b=20),
-            paper_bgcolor="rgba(0,0,0,0)"
-        )
-        st.plotly_chart(fig_radar, width="stretch")
-
-    with c_match:
-        st.subheader("🎯 Job Description Keyword Scanner")
-        my_skills = {
-            "python", "scapy", "nmap", "wireshark", "siem", "linux", "kali",
-            "tcp", "dhcp", "owasp", "stride", "threat modeling", "log analysis",
-            "incident response", "vulnerability", "network security", "git", "sql"
-        }
-        jd_text = st.text_area("Paste any LinkedIn Job Description here:", height=190)
-        if st.button("⚡ Scan Match Score", type="primary") and jd_text.strip():
-            jd_lower = jd_text.lower()
-            matched = sorted([s for s in my_skills if s in jd_lower])
-            target_keywords = [
-                "soc", "vapt", "burp suite", "metasploit", "splunk", "wazuh",
-                "iso 27001", "grc", "active directory", "aws", "docker", "firewall", "ids", "ips"
-            ]
-            missing = sorted([k for k in target_keywords if k in jd_lower and k not in my_skills])
-
-            st.success(f"**Matched Core Skills ({len(matched)}):** {', '.join(matched) if matched else 'None detected'}")
-            if missing:
-                st.warning(f"**Keywords in JD to Highlight or Study ({len(missing)}):** {', '.join(missing)}")
-            else:
-                st.info("Strong keyword alignment across standard security terms!")
-
-
-@st.cache_resource
-def init_mongo_db():
-    try:
-        mongo_uri = st.secrets["MONGO_URI"]
-    except (KeyError, StreamlitSecretNotFoundError):
-        mongo_uri = os.getenv("MONGO_URI")
-
-    if not mongo_uri:
-        return None
-
-    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
-    return client["cyber_command_center"]
-
-
-db = init_mongo_db()
-if db is None:
-    st.info("MongoDB is not configured. SQLite remains active; set MONGO_URI to enable MongoDB.")
-else:
-    apps_collection = db["applications"]
-    missions_collection = db["missions"]
+    with col_
