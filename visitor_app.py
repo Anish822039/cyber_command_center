@@ -3,9 +3,10 @@ import os
 import feedparser
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.express as px
 from pymongo import MongoClient
 from streamlit.errors import StreamlitSecretNotFoundError
-from datetime import datetime, date
+from datetime import datetime
 import certifi
 
 # --- PAGE CONFIG ---
@@ -126,7 +127,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# --- READ-ONLY MONGODB CONNECTION (PUBLIC TELEMETRY ONLY) ---
+# --- READ-ONLY MONGODB CONNECTION ---
 @st.cache_resource
 def init_mongo_readonly():
     try:
@@ -169,6 +170,31 @@ def get_public_telemetry():
     }
 
 
+@st.cache_data(ttl=120)
+def get_public_applications():
+    db = init_mongo_readonly()
+    if db is None:
+        return pd.DataFrame(columns=["Date", "Role", "Company", "Status", "Job Link"])
+
+    apps_col = db["applications"]
+    docs = list(apps_col.find({}, {"_id": 0}).sort("_id", -1))
+    if not docs:
+        return pd.DataFrame(columns=["Date", "Role", "Company", "Status", "Job Link"])
+
+    df = pd.DataFrame(docs)
+    for col in ["date_added", "role", "company", "status", "url"]:
+        if col not in df.columns:
+            df[col] = ""
+
+    return df[["date_added", "role", "company", "status", "url"]].rename(columns={
+        "date_added": "Date",
+        "role": "Role",
+        "company": "Company",
+        "status": "Status",
+        "url": "Job Link"
+    })
+
+
 @st.cache_data(ttl=1800)
 def fetch_rss(url, limit=5):
     try:
@@ -186,13 +212,15 @@ def fetch_rss(url, limit=5):
 
 
 telemetry = get_public_telemetry()
+apps_df = get_public_applications()
+
 readiness_rate = (
     int((telemetry["completed_missions"] / telemetry["total_missions"]) * 100)
     if telemetry["total_missions"] > 0 else 100
 )
 
 # --- HERO HEADER ---
-st.markdown(f"""
+st.markdown("""
 <div class="hero-banner">
     <div class="hero-title">🛡️ ANISH VENKATESAN — SECOPS & SECURITY ENGINEERING PORTAL</div>
     <div class="hero-sub">
@@ -211,10 +239,10 @@ with k1:
         <div class="kpi-value kpi-accent" style="font-size:1.25rem; padding-top:6px;">EC-Council NDE</div>
     </div>""", unsafe_allow_html=True)
 with k2:
-    st.markdown("""
+    st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-label">Core Focus Areas</div>
-        <div class="kpi-value" style="font-size:1.25rem; padding-top:6px;">SOC • VAPT • Python</div>
+        <div class="kpi-label">Tracked Applications</div>
+        <div class="kpi-value">{len(apps_df)}</div>
     </div>""", unsafe_allow_html=True)
 with k3:
     st.markdown(f"""
@@ -232,8 +260,9 @@ with k4:
 st.write("")
 
 # --- VISITOR NAVIGATION TABS ---
-tab_projects, tab_skills, tab_intel, tab_contact = st.tabs([
+tab_projects, tab_apps, tab_skills, tab_intel, tab_contact = st.tabs([
     "🚀 Security Engineering Projects",
+    "💼 Saved Applications (Live)",
     "🕸️ Technical Stack & Skill Radar",
     "🌐 Live Threat Intel Feed",
     "🤝 Recruiter & Hire Me Hub"
@@ -319,7 +348,51 @@ with tab_projects:
         """, unsafe_allow_html=True)
 
 # ==========================================
-# TAB 2: TECHNICAL STACK & SKILL RADAR
+# TAB 2: SAVED APPLICATIONS (READ-ONLY)
+# ==========================================
+with tab_apps:
+    st.subheader("💼 Live Application & Opportunity Pipeline (Read-Only)")
+    st.caption("Synced live from MongoDB Atlas. Visitors can inspect tracked roles and statuses; editing is restricted to the Admin Dashboard.")
+
+    if apps_df.empty:
+        st.info("No saved applications logged yet.")
+    else:
+        col_table, col_chart = st.columns([3, 2])
+
+        with col_table:
+            st.dataframe(
+                apps_df,
+                column_config={
+                    "Date": st.column_config.TextColumn("Date Added"),
+                    "Role": st.column_config.TextColumn("Role"),
+                    "Company": st.column_config.TextColumn("Company"),
+                    "Status": st.column_config.TextColumn("Status"),
+                    "Job Link": st.column_config.LinkColumn("Job Posting", display_text="Open Link ↗")
+                },
+                hide_index=True,
+                width="stretch"
+            )
+
+        with col_chart:
+            status_counts = apps_df["Status"].value_counts().reset_index()
+            status_counts.columns = ["Status", "Count"]
+            fig_pie = px.pie(
+                status_counts,
+                values="Count",
+                names="Status",
+                hole=0.55,
+                color_discrete_sequence=["#00F5D4", "#38BDF8", "#818CF8", "#F472B6", "#34D399"]
+            )
+            fig_pie.update_layout(
+                height=280,
+                margin=dict(l=10, r=10, t=10, b=10),
+                paper_bgcolor="rgba(0,0,0,0)",
+                font={'color': "#E2E8F0"}
+            )
+            st.plotly_chart(fig_pie, width="stretch")
+
+# ==========================================
+# TAB 3: TECHNICAL STACK & SKILL RADAR
 # ==========================================
 with tab_skills:
     c_radar, c_domains = st.columns([2, 3])
@@ -368,7 +441,7 @@ with tab_skills:
         """)
 
 # ==========================================
-# TAB 3: LIVE THREAT INTEL FEED
+# TAB 4: LIVE THREAT INTEL FEED
 # ==========================================
 with tab_intel:
     st.subheader("🚨 Live Cybersecurity Advisories (The Hacker News)")
@@ -386,7 +459,7 @@ with tab_intel:
         st.info("Live threat advisory feed temporarily unavailable.")
 
 # ==========================================
-# TAB 4: RECRUITER & HIRE ME HUB
+# TAB 5: RECRUITER & HIRE ME HUB
 # ==========================================
 with tab_contact:
     st.subheader("🤝 Connect With Anish Venkatesan")
@@ -402,4 +475,4 @@ with tab_contact:
     with c3:
         st.link_button("💼 LinkedIn Profile", "https://www.linkedin.com", width="stretch")
 
-    st.info("🔒 **Admin Access Notice:** Private application tracking and task management controls are restricted to the authenticated Admin Command Center.")
+    st.info("🔒 **Admin Access Notice:** Adding, editing, or deleting applications and daily missions is restricted to the authenticated Admin Command Center.")
